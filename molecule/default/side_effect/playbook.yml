@@ -1,4 +1,92 @@
 ---
+# A running OpenBao on the previous release: the role upgrades it and restarts it, once.
+- name: Upgrade a running OpenBao
+  hosts: all
+  gather_facts: true
+  vars:
+    # Older than the role's default; not tracked by Renovate
+    molecule_previous_version: "2.7.2"
+    molecule_role_version: "{{ (lookup('file', playbook_dir ~ '/../../../defaults/main.yml') | from_yaml).openbao_version }}"
+    molecule_tls_cert: /opt/openbao/tls/tls.crt
+    molecule_rpm_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+    molecule_run: >-
+      ansible-playbook -i "{{ inventory_dir }}" "{{ playbook_dir }}/../converge/playbook.yml"
+  tasks:
+    - name: Install the previous release over the held package (Debian family)
+      ansible.builtin.apt:
+        name: openbao={{ molecule_previous_version }}
+        allow_downgrade: true
+        allow_change_held_packages: true
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Install the previous release over the locked package (RedHat family)
+      ansible.builtin.shell: |
+        dnf versionlock delete openbao
+        dnf -y downgrade https://github.com/openbao/openbao/releases/download/v{{ molecule_previous_version }}/openbao_{{ molecule_previous_version }}_linux_{{ molecule_rpm_arch }}.rpm
+      changed_when: true
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Restart on the previous release
+      ansible.builtin.systemd_service:
+        name: openbao
+        state: restarted
+
+    - name: Running the previous release, unsealed by the seal
+      ansible.builtin.uri:
+        url: https://127.0.0.1:8200/v1/sys/health
+        ca_path: "{{ molecule_tls_cert }}"
+      register: molecule_health
+      retries: 30
+      delay: 2
+      until: molecule_health.status == 200 and molecule_health.json.version == molecule_previous_version
+
+    - name: Check mode reports the restart due and does not restart
+      ansible.builtin.shell: |
+        set -o pipefail
+        out=$({{ molecule_run }} --check 2>&1) || { echo "$out" | tail -25; echo "FAIL: the check run failed"; exit 1; }
+        grep -A1 'Restart due, OpenBao upgraded' <<<"$out" | grep -q 'changed:' || { echo "FAIL: no restart due in check mode"; exit 1; }
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      changed_when: false
+
+    - name: Still the previous release after check mode
+      ansible.builtin.uri:
+        url: https://127.0.0.1:8200/v1/sys/health
+        ca_path: "{{ molecule_tls_cert }}"
+      register: molecule_health
+      failed_when: molecule_health.json.version != molecule_previous_version
+
+    - name: A real run upgrades and restarts
+      ansible.builtin.shell: |
+        set -o pipefail
+        out=$({{ molecule_run }} 2>&1) || { echo "$out" | tail -25; echo "FAIL: the run failed"; exit 1; }
+        grep -A1 'RUNNING HANDLER \[.*Restart OpenBao\]' <<<"$out" | grep -q 'changed:' || { echo "FAIL: no restart"; exit 1; }
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Running the role's release, unsealed by the seal
+      ansible.builtin.uri:
+        url: https://127.0.0.1:8200/v1/sys/health
+        ca_path: "{{ molecule_tls_cert }}"
+      register: molecule_health
+      retries: 30
+      delay: 2
+      until: molecule_health.status == 200
+      failed_when: molecule_health.json.version != molecule_role_version
+
+    - name: A rerun restarts nothing
+      ansible.builtin.shell: |
+        set -o pipefail
+        out=$({{ molecule_run }} 2>&1) || { echo "$out" | tail -25; echo "FAIL: the run failed"; exit 1; }
+        grep -qE 'changed=0 .*failed=0' <<<"$out" || { echo "$out" | grep -B2 -A2 'changed:'; echo "FAIL: the rerun changed"; exit 1; }
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      changed_when: false
+
 # After idempotence, Debian family: a stale apt cache alone is no change in check mode; a real run refreshes it.
 - name: Run the role again from the control node, on a stale apt cache
   hosts: all

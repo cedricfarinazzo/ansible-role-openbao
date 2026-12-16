@@ -84,3 +84,11 @@
   register: openbao_active_before
   failed_when: false
   check_mode: false
+
+# The package upgrade never restarts a running OpenBao: the handler does, after the OAEP check (one PIN login)
+- name: Restart due, OpenBao upgraded from {{ openbao_installed_version }}
+  ansible.builtin.debug:
+    msg: OpenBao {{ openbao_installed_version }} upgraded to {{ openbao_version }}
+  changed_when: true
+  notify: Restart OpenBao
+  when: openbao_upgrade_due | bool

@@ -94,9 +94,12 @@ openbao_tls_sans: >-
       + ([('IP:' if openbao_api_host_is_ip | bool else 'DNS:') ~ openbao_api_host] if openbao_api_host | length > 0 else [])
       + openbao_tls_subject_alt_names) | unique }}
 
-# A start is due when OpenBao is not running, or when a change notified its restart
+# An installed older package: a running OpenBao restarts on the new binary
+openbao_upgrade_due: "{{ openbao_present | bool and openbao_installed_version != openbao_version }}"
+# A start is due when OpenBao is not running, on an upgrade, or when a change notified its restart
 openbao_start_due: >-
   {{ openbao_active_before.status.ActiveState | default('') != 'active'
+     or openbao_upgrade_due | bool
      or ([openbao_changed_groups | default({}), openbao_changed_tls_key | default({}),
           openbao_changed_tls_cert | default({}), openbao_changed_plugins | default({}),
           openbao_changed_config | default({}), openbao_changed_env | default({})]
